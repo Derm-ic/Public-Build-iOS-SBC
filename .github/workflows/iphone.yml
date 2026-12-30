@@ -11,6 +11,10 @@ on:
         description: "Test build (Release = like the .ipa, Debug = quicker)"
         type: choice
         options: [Release, Debug]
+      mac:
+        description: "GitHub's Mac (try another one if none is free)"
+        type: choice
+        options: [macos-15, macos-26]
       ipa:
         description: "Also make the .ipa, if the test passes"
         type: boolean
@@ -25,7 +29,7 @@ defaults:
 jobs:
   test:
     name: Open it in Apple's iPhone Simulator
-    runs-on: macos-26
+    runs-on: ${{ inputs.mac }}
     timeout-minutes: 150
     steps:
       - name: Check that the secret is there
@@ -39,6 +43,12 @@ jobs:
           ref: ${{ inputs.branch }}
           token: ${{ secrets.SOURCE_TOKEN }}
           persist-credentials: false
+      - name: Pick the newest Xcode 26
+        run: |
+          XCODE=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort -V | tail -1)
+          test -n "$XCODE" || { echo "::error::This Mac has no Xcode 26"; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE/Contents/Developer" >> "$GITHUB_ENV"
+          sw_vers; DEVELOPER_DIR="$XCODE/Contents/Developer" xcodebuild -version
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - name: Get Gradle
@@ -70,7 +80,7 @@ jobs:
     name: Make the .ipa
     needs: test
     if: inputs.ipa
-    runs-on: macos-26
+    runs-on: ${{ inputs.mac }}
     timeout-minutes: 150
     steps:
       - name: Check that the secret is there
@@ -84,6 +94,12 @@ jobs:
           ref: ${{ inputs.branch }}
           token: ${{ secrets.SOURCE_TOKEN }}
           persist-credentials: false
+      - name: Pick the newest Xcode 26
+        run: |
+          XCODE=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort -V | tail -1)
+          test -n "$XCODE" || { echo "::error::This Mac has no Xcode 26"; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE/Contents/Developer" >> "$GITHUB_ENV"
+          sw_vers; DEVELOPER_DIR="$XCODE/Contents/Developer" xcodebuild -version
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - name: Get Gradle
