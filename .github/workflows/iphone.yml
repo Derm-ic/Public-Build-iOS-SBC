@@ -1,0 +1,110 @@
+name: iPhone app
+# Only runs when you start it: Actions › iPhone app › Run workflow. Nothing here starts by itself.
+# The app's code isn't in this repo: each run gets it with the secret SOURCE_TOKEN, and the Mac is wiped afterwards.
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Branch of the app's code"
+        default: "Update-3"
+      kind:
+        description: "Test build (Release = like the .ipa, Debug = quicker)"
+        type: choice
+        options: [Release, Debug]
+      ipa:
+        description: "Also make the .ipa, if the test passes"
+        type: boolean
+        default: false
+permissions:
+  contents: write      # to put the results in this repo's Releases
+concurrency:
+  group: iphone
+defaults:
+  run:
+    shell: bash
+jobs:
+  test:
+    name: Open it in Apple's iPhone Simulator
+    runs-on: macos-26
+    timeout-minutes: 150
+    steps:
+      - name: Check that the secret is there
+        env:
+          SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+        run: test -n "$SOURCE_TOKEN" || { echo "::error::The secret SOURCE_TOKEN is missing (see the README)"; exit 1; }
+      - name: Get the app's code
+        uses: actions/checkout@v4
+        with:
+          repository: Derm-ic/skyblock-client
+          ref: ${{ inputs.branch }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - name: Get Gradle
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.10.2-bin.zip
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          echo "GRADLE=$RUNNER_TEMP/gradle-8.10.2/bin/gradle" >> "$GITHUB_ENV"
+      - name: Check the Swift part
+        run: bash "iOS Bridge API/tools/check_swift.sh"
+      # no webhooks or forum keys here: a test must not post anything
+      - name: Build it, open it and tap through it
+        env:
+          KIND: ${{ inputs.kind }}
+          OUT_DIR: /tmp/iphone-test
+        run: bash "iOS Bridge API/tools/test_in_simulator.sh"
+      - name: Put the pictures and reports in Releases
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd /tmp/iphone-test 2> /dev/null || { echo "The test didn't get far enough to have results."; exit 0; }
+          rm -f kotlin-build.log xcode-build.log xcode-test.log     # they show the private code's file names
+          touch summary.txt; zip -qr /tmp/iphone-test.zip .
+          gh release delete ios-test --cleanup-tag --yes -R "$GITHUB_REPOSITORY" 2> /dev/null || true
+          shopt -s nullglob; PICTURES=(*.png)
+          gh release create ios-test /tmp/iphone-test.zip "${PICTURES[@]}" --prerelease --latest=false \
+            --title "Simulator test" --notes-file summary.txt -R "$GITHUB_REPOSITORY"
+  ipa:
+    name: Make the .ipa
+    needs: test
+    if: inputs.ipa
+    runs-on: macos-26
+    timeout-minutes: 150
+    steps:
+      - name: Check that the secret is there
+        env:
+          SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+        run: test -n "$SOURCE_TOKEN" || { echo "::error::The secret SOURCE_TOKEN is missing (see the README)"; exit 1; }
+      - name: Get the app's code
+        uses: actions/checkout@v4
+        with:
+          repository: Derm-ic/skyblock-client
+          ref: ${{ inputs.branch }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - name: Get Gradle
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.10.2-bin.zip
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          echo "GRADLE=$RUNNER_TEMP/gradle-8.10.2/bin/gradle" >> "$GITHUB_ENV"
+      - name: Build and pack it (placeholder signature)
+        env:
+          OUT_DIR: /tmp/iphone-ipa
+          CRASH_WEBHOOK_URL: ${{ secrets.CRASH_WEBHOOK_URL }}
+          CHATLOG_WEBHOOK_URL: ${{ secrets.CHATLOG_WEBHOOK_URL }}
+          FEEDBACK_WEBHOOK_URL: ${{ secrets.FEEDBACK_WEBHOOK_URL }}
+          FORUM_API_KEY: ${{ secrets.FORUM_API_KEY }}
+          FORUM_OAUTH_CLIENT_ID: ${{ secrets.FORUM_OAUTH_CLIENT_ID }}
+        run: bash "iOS Bridge API/tools/build_ipa.sh"
+      - name: Put it in Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          IPA=$(ls /tmp/iphone-ipa/*.ipa); TAG=$(basename "$IPA" .ipa | sed -E 's/.*-(v[^-]+)$/\1/')-ios
+          NOTES="Placeholder-signed: install it with AltStore, Sideloadly or TrollStore."
+          gh release delete "$TAG" --cleanup-tag --yes -R "$GITHUB_REPOSITORY" 2> /dev/null || true
+          gh release create "$TAG" "$IPA" --prerelease --latest=false --title "Skyblock Client ${TAG%-ios} (iPhone)" --notes "$NOTES" -R "$GITHUB_REPOSITORY"
